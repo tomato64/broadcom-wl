@@ -37,9 +37,16 @@ CFLAGS_ALL += -DBCMDBG
 # tomato_config.h, and shutils.h pulls that in via shared.h before
 # wlif_utils.h. Keep that include order.
 
-# BCM_DCS / BCM_MEVENT / BCM_BSD are off, matching a build with none of
-# CONFIG_BCMDCS, CONFIG_BCM_MEVENT or TCONFIG_BCMBSD set.
+# BCM_MEVENT / BCM_BSD are off, matching a build with neither
+# CONFIG_BCM_MEVENT nor TCONFIG_BCMBSD set.
 OBJS := src/eapd.o src/eapd_linux.o src/nas_eap.o src/wps_eap.o src/ses_eap.o
+
+# BCM_DCS is on, as in FreshTomato, whose linux/Makefile comments out the
+# CONFIG_BCMDCS test around it. It relays the driver's channel-interference
+# events to acsd over UDP; neither FreshTomato nor Tomato64 ships acsd, so the
+# sends go nowhere, exactly as they do upstream.
+OBJS += src/dcs_eap.o
+CFLAGS_ALL += -DBCM_DCS
 
 # Ours, not Broadcom's: turns a bare "Segmentation fault" into a pc and a fault
 # address. The target has no gdb, strace or core dumps.
