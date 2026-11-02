@@ -48,10 +48,22 @@ USERSPACE := $(CURDIR)/..
 #
 # Deliberately NOT shadow/wlflags. Those are the *driver's* flags and include
 # -DBCMDRIVER, which sends the Broadcom headers down their kernel branch -
-# generated/autoconf.h, dma_addr_t, a conflicting bool typedef. FreshTomato
-# builds these tools with no driver feature flags at all; the ioctl structs are
-# the stable ABI and do not depend on them.
+# generated/autoconf.h, dma_addr_t, a conflicting bool typedef. The ioctl
+# structs are the stable ABI and do not depend on them.
 BCM_CPPFLAGS  = -std=gnu11
+
+# FreshTomato's SDK6 feature flags. They are not in any tool's own Makefile:
+# router/Makefile exports them into CFLAGS for every package when
+# TCONFIG_BCMARM and TCONFIG_BCMWL6 are set, which the R7000 build does. Copying
+# only the per-tool Makefiles lost them, and with them PMF - without MFP, wlconf
+# never sets the driver's "mfp" iovar, so wl<N>_mfp in the web UI did nothing,
+# and nas has no IGTK or SHA256 key derivation to hand a PMF client.
+#
+# BCM_DCS is not global in FreshTomato either; eapd/Makefile sets it.
+BCM_CPPFLAGS += -DBCMWPA2 -DBCMQOS -DEXT_ACS -DD11AC_IOTYPES
+BCM_CPPFLAGS += -DNAS_GTK_PER_STA -DPHYMON -DPROXYARP
+BCM_CPPFLAGS += -DMFP -D__CONFIG_MFP__
+
 BCM_CPPFLAGS += -I$(LIBSHARED) -I$(LIBSHARED)/include
 BCM_CPPFLAGS += -I$(LIBSHARED)/common/include
 BCM_CPPFLAGS += -I$(LIBSHARED)/bcmwifi/include

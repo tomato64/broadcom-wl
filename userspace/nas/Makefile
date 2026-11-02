@@ -11,7 +11,9 @@ include ../common.mk
 
 CFLAGS_ALL  = $(BCM_CPPFLAGS) -Isrc -I$(USERSPACE)/eapd/src $(BCM_CFLAGS)
 
-# FreshTomato's flag set, minus NAS_GTK_PER_STA which it leaves commented out:
+# FreshTomato's flag set from nas_arm/nas/Makefile. NAS_GTK_PER_STA is
+# commented out there but on anyway through router/Makefile's exported CFLAGS;
+# here it comes from common.mk, with MFP and the rest of that set.
 #   NAS_WKSP_BUILD_NAS_AUTH   the authenticator - the AP half
 #   NAS_WKSP_BUILD_NAS_SUPPL  the supplicant - needed for WDS links, and for
 #                             the WPA role negotiation even in AP mode
