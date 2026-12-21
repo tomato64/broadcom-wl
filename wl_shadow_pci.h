@@ -34,6 +34,13 @@ struct wl_pci_dev_shadow {
 	u8		s236[WL236_PCI_DEV_SIZEOF];	/* what the blob sees */
 	struct pci_dev	*real;
 	u32		magic;
+#ifdef WL_SHADOW_DHD
+	/* What ->bus points at. dhdpcie_pci_probe() reads ->bus->number. */
+	u8		bus236[WL236_PCI_BUS_SIZEOF];
+	/* pci_set_drvdata() on the shadow: dev_set_drvdata(&pdev->dev),
+	 * which lands in 2.6.36's struct device inside s236. */
+	void		*blob_drvdata;
+#endif
 };
 
 static_assert(offsetof(struct wl_pci_dev_shadow, s236) == 0,
@@ -58,6 +65,11 @@ struct pci_dev *wl_pci_dev_real(void *blob_pdev);
 struct device *wl_pci_embedded_dev_real(void *blob_embedded_dev);
 
 void wl_shadow_pci_exit(void);
+
+#ifdef WL_SHADOW_DHD
+/* The shadow whose embedded 2.6.36 struct device this is, or NULL. */
+struct wl_pci_dev_shadow *wl_pci_shadow_of_embedded_dev(const void *blob_embedded_dev);
+#endif
 
 /* See wl_shadow_debug.c. Used by the WL-SHADOW-PATCH in osl_pci_bus(). */
 extern int wl_pci_domain_offset;

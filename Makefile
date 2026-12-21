@@ -18,11 +18,17 @@
 
 OBJCOPY ?= objcopy
 
-USERSPACE := libbcmcrypto wlconf wldiag eapd nas uclibc-compat
+USERSPACE := libbcmcrypto wlconf wlconf7 wldiag eapd nas uclibc-compat
 
-.PHONY: all userspace clean $(USERSPACE)
+.PHONY: all userspace dhd clean $(USERSPACE)
 
-all: wl_apsta.o_shipped userspace
+all: wl_apsta.o_shipped dhd userspace
+
+# dhd.ko (Netgear R8000/R7900: BCM43602 full-dongle radios) is a second
+# module from a second blob, built by kbuild from dhd/Kbuild; dhd/Makefile
+# prepares its shipped object and its copy of the shared shadow layer.
+dhd:
+	$(MAKE) -C dhd OBJCOPY=$(OBJCOPY)
 
 # Interposition. --redefine-sym rewrites only the *blob's* references, so the
 # genuine kernel functions stay callable by the translation layer - which is
@@ -92,4 +98,5 @@ $(USERSPACE):
 
 clean:
 	rm -f wl_apsta.o_shipped
+	$(MAKE) -C dhd clean
 	$(foreach d,$(USERSPACE),$(MAKE) -C userspace/$(d) clean;)

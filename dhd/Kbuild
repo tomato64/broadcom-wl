@@ -1,0 +1,35 @@
+# Kbuild for dhd.ko - FreshTomato's SDK7 dhd.o (BCM43602 full-dongle host
+# driver, Netgear R8000/R7900) on the shadow layer shared with wl.ko.
+#
+# ./Makefile must have run first: it produces dhd_blob.o_shipped (the
+# rerouted blob) and common/ (the shared shadow sources). The composite is
+# not called dhd.o's own name for that reason: dhd.o is the module.
+
+obj-m := dhd.o
+
+dhd-objs := dhd_blob.o \
+	    dhd_shim_main.o dhd_shim_ti.o dhd_shim_kernel.o dhd_shim_bcm.o dhd_wet.o \
+	    common/wl_shadow_skb.o common/wl_shadow_netdev.o common/wl_shadow_pci.o \
+	    common/wl_shadow_timer.o common/wl_shadow_tasklet.o common/wl_shadow_l2c.o \
+	    common/wl_shadow_nvram.o common/wl_shadow_ctfstubs.o \
+	    vendor/shared/linux_osl.o
+
+# dhd.o's build flags, as far as they shape any struct both sides see - in
+# practice its sk_buff, which the probe in shadow/ measures with the same
+# list. DHD_PROBE only selects extra measurements and is dropped here.
+DHDFLAGS := $(filter-out -DDHD_PROBE,$(strip $(shell cat $(src)/shadow/dhdflags)))
+
+# Include order matters: $(src) first so "shadow/offsets-2.6.36.h" is dhd's
+# (common/ has no shadow/), then bcm-override ahead of vendor/include so
+# Broadcom's <linux_osl.h> is interposed.
+ccflags-y := -Wno-unused-function -Wno-missing-prototypes \
+	     -I$(src) -I$(src)/common -I$(src)/bcm-override \
+	     -I$(src)/vendor/include -I$(src)/vendor/common-include \
+	     $(DHDFLAGS) \
+	     -DWL_SHADOW_DHD -DWL_SHADOW_FAKE_TI -DWL236_NETDEV_PRIV_SIZE=16
+
+# The OSL is built without the CTF packet pool and pre-mapping: both only
+# engage with CTF attached, which it never is here, and both rewrite real
+# skbs by 2.6.36 field names. dhd_shim_bcm.c answers the osl_ctfpool_*
+# imports instead.
+CFLAGS_vendor/shared/linux_osl.o := -UCTFPOOL -UCTFMAP

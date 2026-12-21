@@ -39,6 +39,7 @@
 
 #include "shadow/offsets-2.6.36.h"
 #include "wl_shadow.h"
+#include "wl_blob_ctx.h"
 
 typedef void (*wl236_tasklet_fn)(unsigned long);
 
@@ -72,6 +73,7 @@ static struct wl_tasklet_map *map_find(void *blob)
 static void wl_tasklet_tramp(struct tasklet_struct *t)
 {
 	struct wl_tasklet_map *m = container_of(t, struct wl_tasklet_map, real);
+	WL_BLOB_DECL
 
 	/*
 	 * Clear the blob's own SCHED bit before running: its inlined
@@ -80,9 +82,11 @@ static void wl_tasklet_tramp(struct tasklet_struct *t)
 	 */
 	clear_bit(TASKLET_STATE_SCHED, blob_state(m->blob));
 
-	if (m->func)
+	if (m->func) {
+		WL_BLOB_ENTER();
 		m->func(m->data);
-	else
+		WL_BLOB_EXIT();
+	} else
 		pr_warn_once("wl: tasklet %p ran with no handler\n", m->blob);
 }
 

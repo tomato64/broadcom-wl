@@ -54,6 +54,9 @@
 #  define CTF_HOOK 0
 #endif
 
+#ifdef WL_SHADOW_DHD
+#include "dhd_wet.h"
+#endif
 #include "wl_shadow_skb.h"
 #include "wl_shadow_netdev.h"
 #include "wl_shadow.h"
@@ -115,6 +118,20 @@ static void sync_down(struct wl_skb_shadow *sh)
 	wl236_tail(s)      = skb_tail_pointer(r);
 	wl236_end(s)       = skb_end_pointer(r);
 	wl236_sk(s)        = r->sk;
+#ifdef WL236_SK_BUFF_MAC_HEADER
+	/*
+	 * dhd.o finds a received event's header with an inlined
+	 * skb_mac_header() right after eth_type_trans(), which set it on the
+	 * real skb only: left NULL here, the first event after a radio came
+	 * up oopsed wl_host_event() reading NULL+15 (first R8000 `wl up`,
+	 * 2026-12-19). Unset headers read as NULL, as 2.6.36's would.
+	 */
+	wl236_mac_header(s) = skb_mac_header_was_set(r) ? skb_mac_header(r) : NULL;
+	wl236_network_header(s) = r->network_header != (typeof(r->network_header))~0U ?
+				  skb_network_header(r) : NULL;
+	wl236_transport_header(s) = skb_transport_header_was_set(r) ?
+				    skb_transport_header(r) : NULL;
+#endif
 
 	/*
 	 * ->dev must be TRANSLATED, not copied. The blob does
@@ -183,6 +200,15 @@ static void sync_up(struct wl_skb_shadow *sh)
 	r->data     = wl236_data(s);
 	skb_set_tail_pointer(r, wl236_tail(s) - r->data);
 	r->len      = wl236_len(s);	/* set_tail_pointer does not touch len */
+#ifdef WL236_SK_BUFF_MAC_HEADER
+	/* Headers the blob set inline (skb_reset_mac_header() and friends). */
+	if (wl236_mac_header(s) >= r->head && wl236_mac_header(s) <= skb_end_pointer(r))
+		skb_set_mac_header(r, wl236_mac_header(s) - r->data);
+	if (wl236_network_header(s) >= r->head && wl236_network_header(s) <= skb_end_pointer(r))
+		skb_set_network_header(r, wl236_network_header(s) - r->data);
+	if (wl236_transport_header(s) >= r->head && wl236_transport_header(s) <= skb_end_pointer(r))
+		skb_set_transport_header(r, wl236_transport_header(s) - r->data);
+#endif
 }
 
 /* ---- identity -------------------------------------------------------- */
@@ -404,6 +430,11 @@ int wl_shim_netif_rx(void *blob_skb)
 	}
 
 	wl_skb_shadow_put(blob_skb);
+
+#ifdef WL_SHADOW_DHD
+	if (real->dev)
+		dhd_wet_rx(real->dev, real);	/* see dhd/dhd_wet.c */
+#endif
 
 #if CTF_HOOK
 	/*

@@ -19,6 +19,7 @@
 
 #include "wl_shadow_pci.h"
 #include "wl_shadow.h"
+#include "wl_blob_ctx.h"
 
 /* ---- the blob's 2.6.36 struct pci_driver ---------------------------- */
 
@@ -62,6 +63,18 @@ struct pci_dev *wl_pci_dev_real(void *blob_pdev)
 
 	return sh ? sh->real : NULL;
 }
+
+#ifdef WL_SHADOW_DHD
+struct wl_pci_dev_shadow *wl_pci_shadow_of_embedded_dev(const void *blob_embedded_dev)
+{
+	struct wl_pci_dev_shadow *sh;
+
+	if (!blob_embedded_dev)
+		return NULL;
+	sh = (struct wl_pci_dev_shadow *)((u8 *)blob_embedded_dev - WL236_PCI_DEV_DEV);
+	return sh->magic == WL_PCI_DEV_SHADOW_MAGIC ? sh : NULL;
+}
+#endif
 
 struct device *wl_pci_embedded_dev_real(void *blob_embedded_dev)
 {
@@ -110,6 +123,27 @@ static struct wl_pci_dev_shadow *pdev_shadow_new(struct pci_dev *real)
 	B236(sh->s236, WL236_PCI_DEV_RESOURCE + WL236_RESOURCE_FLAGS, unsigned long) =
 		pci_resource_flags(real, 0);
 
+#ifdef WL_SHADOW_DHD
+	/*
+	 * dhdpcie_get_resource() maps BAR0 (registers) and BAR2 (the
+	 * dongle's TCM), reading resource[2] at +0x150/+0x154, and the probe
+	 * prints ->bus->number. Give it every BAR and a bus of its own.
+	 */
+	{
+		int bar;
+
+		for (bar = 1; bar < PCI_STD_NUM_BARS; bar++) {
+			u8 *r = sh->s236 + WL236_PCI_DEV_RESOURCE + bar * WL236_RESOURCE_SIZEOF;
+
+			B236(r, WL236_RESOURCE_START, u32) = (u32)pci_resource_start(real, bar);
+			B236(r, WL236_RESOURCE_END, u32)   = (u32)pci_resource_end(real, bar);
+			B236(r, WL236_RESOURCE_FLAGS, unsigned long) = pci_resource_flags(real, bar);
+		}
+		B236(sh->bus236, WL236_PCI_BUS_NUMBER, u8) = real->bus->number;
+		B236(sh->s236, WL236_PCI_DEV_BUS, void *) = sh->bus236;
+	}
+#endif
+
 	return sh;
 }
 
@@ -122,6 +156,7 @@ static int wl_pci_probe_tramp(struct pci_dev *real,
 	blob_probe_fn fn = (blob_probe_fn)bdrv_probe(wl_pci.blob_drv);
 	const void *blob_id = NULL;
 	int ret;
+	WL_BLOB_DECL
 
 	if (!fn)
 		return -ENODEV;
@@ -142,7 +177,9 @@ static int wl_pci_probe_tramp(struct pci_dev *real,
 
 	pci_set_drvdata(real, sh);
 
+	WL_BLOB_ENTER();
 	ret = fn(sh->s236, blob_id);
+	WL_BLOB_EXIT();
 	if (ret) {
 		pci_set_drvdata(real, NULL);
 		kfree(sh);
@@ -154,9 +191,13 @@ static void wl_pci_remove_tramp(struct pci_dev *real)
 {
 	struct wl_pci_dev_shadow *sh = pci_get_drvdata(real);
 	blob_void_fn fn = (blob_void_fn)bdrv_remove(wl_pci.blob_drv);
+	WL_BLOB_DECL
 
-	if (fn && sh)
+	if (fn && sh) {
+		WL_BLOB_ENTER();
 		fn(sh->s236);
+		WL_BLOB_EXIT();
+	}
 	pci_set_drvdata(real, NULL);
 	kfree(sh);
 }
@@ -165,9 +206,13 @@ static void wl_pci_shutdown_tramp(struct pci_dev *real)
 {
 	struct wl_pci_dev_shadow *sh = pci_get_drvdata(real);
 	blob_void_fn fn = (blob_void_fn)bdrv_shutdown(wl_pci.blob_drv);
+	WL_BLOB_DECL
 
-	if (fn && sh)
+	if (fn && sh) {
+		WL_BLOB_ENTER();
 		fn(sh->s236);
+		WL_BLOB_EXIT();
+	}
 }
 
 /* ---- id table -------------------------------------------------------- */

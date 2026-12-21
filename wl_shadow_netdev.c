@@ -17,11 +17,16 @@
 #include <linux/list.h>
 #include <linux/spinlock.h>
 #include <linux/errno.h>
+#include <linux/rtnetlink.h>
+#ifdef WL_SHADOW_DHD
+#include "dhd_wet.h"
+#endif
 
 #include "wl_shadow_netdev.h"
 #include "wl_shadow_pci.h"
 #include "wl_shadow_skb.h"
 #include "wl_shadow.h"
+#include "wl_blob_ctx.h"
 
 /* Handful of interfaces at most, so a list beats a hash table here. */
 static LIST_HEAD(wl_netdev_shadows);
@@ -100,20 +105,49 @@ static int wl_tramp_open(struct net_device *real)
 {
 	struct wl_netdev_shadow *sh = shadow_of(real);
 	int (*fn)(void *) = blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_OPEN);
+	int ret;
+	WL_BLOB_DECL
 
 	/* __dev_open() has already set __LINK_STATE_START by this point. */
 	shadow_sync_state(sh);
-	return fn ? fn(sh->s236) : -EOPNOTSUPP;
+	if (!fn)
+		return -EOPNOTSUPP;
+	WL_BLOB_ENTER();
+	ret = fn(sh->s236);
+	WL_BLOB_EXIT();
+#ifdef WL_SHADOW_DHD
+	/*
+	 * dhd.o registers its interfaces before the dongle is up, with a
+	 * placeholder address (00:90:4c:11:22:33), and later memcpy()s the
+	 * dongle's real one into the shadow's dev_addr - which nothing
+	 * mirrored, so the interfaces kept the placeholder. Its
+	 * ndo_set_mac_address is deferred work, too. Pick up whatever the
+	 * shadow holds now; ndo_open runs under RTNL.
+	 */
+	if (!ret && is_valid_ether_addr(sh->mac) &&
+	    !ether_addr_equal(real->dev_addr, sh->mac)) {
+		dev_addr_set(real, sh->mac);
+		call_netdevice_notifiers(NETDEV_CHANGEADDR, real);
+	}
+#endif
+	return ret;
 }
 
 static int wl_tramp_stop(struct net_device *real)
 {
 	struct wl_netdev_shadow *sh = shadow_of(real);
 	int (*fn)(void *) = blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_STOP);
+	int ret;
+	WL_BLOB_DECL
 
 	/* __dev_close_many() clears __LINK_STATE_START before calling us. */
 	shadow_sync_state(sh);
-	return fn ? fn(sh->s236) : 0;
+	if (!fn)
+		return 0;
+	WL_BLOB_ENTER();
+	ret = fn(sh->s236);
+	WL_BLOB_EXIT();
+	return ret;
 }
 
 /*
@@ -131,6 +165,7 @@ static netdev_tx_t wl_tramp_start_xmit(struct sk_buff *skb, struct net_device *r
 		blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_START_XMIT);
 	void *bskb;
 	int ret;
+	WL_BLOB_DECL
 
 	if (!fn) {
 		kfree_skb(skb);
@@ -159,7 +194,24 @@ static netdev_tx_t wl_tramp_start_xmit(struct sk_buff *skb, struct net_device *r
 	 * here - headroom itself was never short, or skb_push() would have
 	 * panicked rather than corrupted.
 	 */
+#ifdef WL_SHADOW_DHD
+	/* Host-side WET rewrites addresses first; see dhd/dhd_wet.c. */
+	if (dhd_wet_tx(real, skb)) {
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
+
+	/*
+	 * dhd.o also pushes into the head: one byte to realign an odd
+	 * ->data, and its tx metadata. Its hard_header_len names what it
+	 * needs; wl_shim_register_netdev() turned that into
+	 * needed_headroom, which forwarded frames do not honour on their
+	 * own. skb_push() past the head is a panic, not an error.
+	 */
+	if (skb_cow_head(skb, real->needed_headroom + 1)) {
+#else
 	if (skb_cow_head(skb, 0)) {
+#endif
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
 	}
@@ -176,7 +228,9 @@ static netdev_tx_t wl_tramp_start_xmit(struct sk_buff *skb, struct net_device *r
 	 * and releases it later through osl_pktfree(), which is compiled now
 	 * and does call wl_skb_shadow_put().
 	 */
+	WL_BLOB_ENTER();
 	ret = fn(bskb, sh->s236);
+	WL_BLOB_EXIT();
 
 	/*
 	 * Anything but NETDEV_TX_OK means the blob did not take the packet, and
@@ -207,6 +261,7 @@ static void wl_tramp_set_rx_mode(struct net_device *real)
 	void (*fn)(void *) =
 		blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_SET_MULTICAST_LIST);
 	unsigned int allmulti;
+	WL_BLOB_DECL
 
 	if (!fn)
 		return;
@@ -233,7 +288,9 @@ static void wl_tramp_set_rx_mode(struct net_device *real)
 		real->promiscuity;
 	WL236_ND(sh->s236, WL236_NET_DEVICE_ALLMULTI, unsigned int) = allmulti;
 
+	WL_BLOB_ENTER();
 	fn(sh->s236);
+	WL_BLOB_EXIT();
 }
 
 static int wl_tramp_set_mac_address(struct net_device *real, void *addr)
@@ -242,11 +299,14 @@ static int wl_tramp_set_mac_address(struct net_device *real, void *addr)
 	int (*fn)(void *, void *) =
 		blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_SET_MAC_ADDRESS);
 	int ret;
+	WL_BLOB_DECL
 
 	if (!fn)
 		return -EOPNOTSUPP;
 
+	WL_BLOB_ENTER();
 	ret = fn(sh->s236, addr);
+	WL_BLOB_EXIT();
 	if (!ret)
 		dev_addr_set(real, sh->mac);	/* the blob wrote into sh->mac */
 	return ret;
@@ -257,8 +317,15 @@ static int wl_tramp_do_ioctl(struct net_device *real, struct ifreq *ifr, int cmd
 	struct wl_netdev_shadow *sh = shadow_of(real);
 	int (*fn)(void *, struct ifreq *, int) =
 		blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_DO_IOCTL);
+	int ret;
+	WL_BLOB_DECL
 
-	return fn ? fn(sh->s236, ifr, cmd) : -EOPNOTSUPP;
+	if (!fn)
+		return -EOPNOTSUPP;
+	WL_BLOB_ENTER();
+	ret = fn(sh->s236, ifr, cmd);
+	WL_BLOB_EXIT();
+	return ret;
 }
 
 /*
@@ -273,11 +340,20 @@ static int wl_tramp_siocdevprivate(struct net_device *real, struct ifreq *ifr,
 	struct wl_netdev_shadow *sh = shadow_of(real);
 	int (*fn)(void *, struct ifreq *, int) =
 		blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_DO_IOCTL);
+	int ret;
+	WL_BLOB_DECL
 
 	if (!fn)
 		return -EOPNOTSUPP;
 	ifr->ifr_data = data;
-	return fn(sh->s236, ifr, cmd);
+	WL_BLOB_ENTER();
+	ret = fn(sh->s236, ifr, cmd);
+	WL_BLOB_EXIT();
+#ifdef WL_SHADOW_DHD
+	if (!ret)
+		dhd_wet_ioctl_snoop(real, data);	/* wlconf7's "wet" */
+#endif
+	return ret;
 }
 
 static struct net_device_stats *wl_tramp_get_stats(struct net_device *real)
@@ -285,9 +361,15 @@ static struct net_device_stats *wl_tramp_get_stats(struct net_device *real)
 	struct wl_netdev_shadow *sh = shadow_of(real);
 	void *(*fn)(void *) =
 		blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_GET_STATS);
-	void *s;
+	void *s = NULL;
+	WL_BLOB_DECL
 
-	if (fn && (s = fn(sh->s236)))
+	if (fn) {
+		WL_BLOB_ENTER();
+		s = fn(sh->s236);
+		WL_BLOB_EXIT();
+	}
+	if (s)
 		/* Safe because the layouts are identical - see the
 		 * static_assert in the header. */
 		memcpy(&sh->stats, s, WL236_NET_DEVICE_STATS_SIZEOF);
@@ -324,11 +406,14 @@ static void wl_tramp_get_drvinfo(struct net_device *real,
 	void (*fn)(void *, void *) =
 		blob_ndo(sh->blob_ethtool_ops, WL236_ETHTOOL_OPS_GET_DRVINFO);
 	struct ethtool_drvinfo blob_info;
+	WL_BLOB_DECL
 
 	if (!fn)
 		return;
 
+	WL_BLOB_ENTER();
 	fn(sh->s236, &blob_info);
+	WL_BLOB_EXIT();
 	blob_info.driver[sizeof(blob_info.driver) - 1] = '\0';
 	blob_info.version[sizeof(blob_info.version) - 1] = '\0';
 	strscpy(info->driver, blob_info.driver, sizeof(info->driver));
@@ -367,6 +452,49 @@ static void build_real_ops(struct wl_netdev_shadow *sh)
 }
 
 /* ---- rerouted entry points ------------------------------------------ */
+
+static void wl_netdev_do_unregister(struct wl_netdev_shadow *sh, bool rtnl_held);
+
+#ifdef WL_SHADOW_DHD
+static void wl_netdev_priv_destructor(struct net_device *real);
+
+/* dhd.o calls register_netdevice() itself on paths that already hold RTNL;
+ * wl_shim_register_netdevice() sets this around the shared code. */
+static bool wl_netdev_rtnl_held;
+
+static int wl_netdev_do_register(struct net_device *real)
+{
+	return wl_netdev_rtnl_held ? register_netdevice(real) : register_netdev(real);
+}
+
+int wl_shim_register_netdevice(void *blob_dev)
+{
+	int ret;
+
+	ASSERT_RTNL();
+	wl_netdev_rtnl_held = true;
+	ret = wl_shim_register_netdev(blob_dev);
+	wl_netdev_rtnl_held = false;
+	return ret;
+}
+
+/* 2.6.36's unregister_netdevice(dev) is unregister_netdevice_queue(dev, NULL);
+ * the blob never batches, so the list head is ignored. */
+void wl_shim_unregister_netdevice_queue(void *blob_dev, struct list_head *head)
+{
+	struct wl_netdev_shadow *sh = to_shadow(blob_dev);
+
+	if (head)
+		pr_warn_once("dhd: unregister_netdevice_queue with a batch list; unregistering alone\n");
+	if (sh)
+		wl_netdev_do_unregister(sh, true);
+}
+#else
+static int wl_netdev_do_register(struct net_device *real)
+{
+	return register_netdev(real);
+}
+#endif
 
 /*
  * 2.6.36: struct net_device *alloc_netdev_mq(int sizeof_priv, const char *name,
@@ -459,6 +587,33 @@ int wl_shim_register_netdev(void *blob_dev)
 	sh->real->type = wl236_nd_type(sh->s236);
 	dev_addr_set(sh->real, sh->mac);
 
+#ifdef WL_SHADOW_DHD
+	/*
+	 * dhd.o sets hard_header_len to ETH_HLEN plus its protocol header;
+	 * carry the difference as headroom so locally built frames arrive
+	 * with room for it (wl_tramp_start_xmit() checks forwarded ones).
+	 */
+	{
+		u16 hhl = wl236_nd_hard_header_len(sh->s236);
+
+		if (hhl > ETH_HLEN)
+			sh->real->needed_headroom = hhl - ETH_HLEN;
+	}
+
+	/*
+	 * 2.6.36's dev->destructor. dhd.o points it at free_netdev and then
+	 * never frees an unregistered interface itself, so do what 2.6.36's
+	 * netdev_run_todo() did: free it once unregistration completes -
+	 * the real device through needs_free_netdev, the shadow (which also
+	 * holds real_ops) from priv_destructor, which runs first.
+	 */
+	if (wl236_nd_destructor(sh->s236)) {
+		sh->auto_free = true;
+		sh->real->needs_free_netdev = true;
+		sh->real->priv_destructor = wl_netdev_priv_destructor;
+	}
+#endif
+
 	/*
 	 * The blob's SET_NETDEV_DEV stored &pdev->dev, where pdev is our pci_dev
 	 * shadow - so this points into zeroed shadow bytes, not a real device.
@@ -524,7 +679,7 @@ int wl_shim_register_netdev(void *blob_dev)
 		pr_warn("wl: the blob's ethtool_ops has no get_drvinfo; wl_probe() will not see %s\n",
 			sh->real->name);
 
-	ret = register_netdev(sh->real);
+	ret = wl_netdev_do_register(sh->real);
 	if (!ret) {
 		/* __LINK_STATE_PRESENT is set on the real device here; the blob
 		 * gates its receive path on seeing it in the shadow. */
@@ -534,6 +689,9 @@ int wl_shim_register_netdev(void *blob_dev)
 		 * name the interface actually got. */
 		strscpy((char *)sh->s236 + WL236_NET_DEVICE_NAME,
 			sh->real->name, IFNAMSIZ);
+#ifdef WL_SHADOW_DHD
+		wl236_nd_reg_state(sh->s236) = 1;	/* NETREG_REGISTERED */
+#endif
 	}
 	return ret;
 }
@@ -542,12 +700,53 @@ int wl_shim_unregister_netdev(void *blob_dev)
 {
 	struct wl_netdev_shadow *sh = to_shadow(blob_dev);
 
-	if (sh) {
-		unregister_netdev(sh->real);
-		shadow_sync_state(sh);	/* PRESENT is gone; stop the receive path */
-	}
+	if (sh)
+		wl_netdev_do_unregister(sh, false);
 	return 0;
 }
+
+/*
+ * The one place unregistration happens, under or outside RTNL.
+ *
+ * With auto_free set the device and the shadow are both gone once the
+ * kernel's todo list runs, so nothing may touch sh after this returns.
+ */
+static void wl_netdev_do_unregister(struct wl_netdev_shadow *sh, bool rtnl_held)
+{
+#ifdef WL_SHADOW_DHD
+	dhd_wet_dev_gone(sh->real);
+	wl236_nd_reg_state(sh->s236) = 3;	/* NETREG_UNREGISTERED */
+	if (sh->auto_free) {
+		unsigned long flags;
+
+		/* Out of the lookup list now: the blob's pointer to this
+		 * shadow is dead as soon as unregistration finishes. */
+		spin_lock_irqsave(&wl_netdev_lock, flags);
+		list_del_init(&sh->link);
+		spin_unlock_irqrestore(&wl_netdev_lock, flags);
+	}
+#endif
+	if (rtnl_held)
+		unregister_netdevice(sh->real);
+	else
+		unregister_netdev(sh->real);
+#ifdef WL_SHADOW_DHD
+	if (sh->auto_free)
+		return;
+#endif
+	shadow_sync_state(sh);	/* PRESENT is gone; stop the receive path */
+}
+
+#ifdef WL_SHADOW_DHD
+/* netdev_run_todo(), just before free_netdev(real). */
+static void wl_netdev_priv_destructor(struct net_device *real)
+{
+	struct wl_netdev_shadow *sh = shadow_of(real);
+
+	sh->magic = 0;
+	kfree(sh);
+}
+#endif
 
 void wl_shim_free_netdev(void *blob_dev)
 {
@@ -557,6 +756,15 @@ void wl_shim_free_netdev(void *blob_dev)
 	if (!sh)
 		return;
 
+#ifdef WL_SHADOW_DHD
+	if (sh->auto_free) {
+		/* Freed by the kernel at unregistration; a direct call here
+		 * would be a double free. Never seen from dhd.o, which relies
+		 * on the destructor instead - but say so if it happens. */
+		pr_warn_once("dhd: free_netdev on a device the destructor frees; ignored\n");
+		return;
+	}
+#endif
 	spin_lock_irqsave(&wl_netdev_lock, flags);
 	list_del(&sh->link);
 	spin_unlock_irqrestore(&wl_netdev_lock, flags);
@@ -602,7 +810,7 @@ int wl_shadow_netdev_txq_bitop(int nr, volatile unsigned long *p, int op, int *o
 
 	/* Keep the shadow's own copy coherent - the blob reads it back. */
 	prev = test_bit(nr, (volatile unsigned long *)p) ? 1 : 0;
-	if (op == 2)
+	if (op == 2 || op == 3)
 		clear_bit(nr, (volatile unsigned long *)p);
 	else
 		set_bit(nr, (volatile unsigned long *)p);
@@ -617,7 +825,11 @@ int wl_shadow_netdev_txq_bitop(int nr, volatile unsigned long *p, int op, int *o
 		return 1;
 
 	realq = netdev_get_tx_queue(found->real, 0);
-	if (op == 2) {
+	if (op == 3) {
+		/* netif_start_queue(): open it without scheduling, as
+		 * ndo_open does before the device is running. */
+		netif_tx_start_queue(realq);
+	} else if (op == 2) {
 		/* netif_tx_wake_queue() does the test_and_clear and the
 		 * __netif_schedule() itself, which is why the blob's own
 		 * follow-up __netif_schedule() can be absorbed. */
@@ -682,6 +894,55 @@ struct net_device *wl_netdev_real_of(void *blob_dev)
 
 	return ret;
 }
+
+#ifdef WL_SHADOW_DHD
+/*
+ * Keep the shadow's ->name in step with the real device's.
+ *
+ * dhd.o rewrites every event it passes up with the receiving interface's
+ * name, which it reads off the shadow (wl_host_event(): memcpy(event->ifname,
+ * dhd_ifname(), 16), dhd_ifname() being ifp->net->name). eapd and nas route
+ * events by that name. rc renames dhd's interfaces after load so wl<N> is
+ * radio unit N (see rc's bcm53xx_board.c); without this, events from the
+ * renamed wl1 still said "wl0" and nas never saw the 4-way handshake for the
+ * interface it was configured on (first R8000 client-mode test, 2026-12-19).
+ */
+static int wl_netdev_event(struct notifier_block *nb, unsigned long event,
+			   void *ptr)
+{
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+	struct wl_netdev_shadow *sh;
+	unsigned long flags;
+
+	if (event != NETDEV_CHANGENAME)
+		return NOTIFY_DONE;
+
+	spin_lock_irqsave(&wl_netdev_lock, flags);
+	list_for_each_entry(sh, &wl_netdev_shadows, link) {
+		if (sh->real == dev) {
+			strscpy((char *)sh->s236 + WL236_NET_DEVICE_NAME,
+				dev->name, IFNAMSIZ);
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&wl_netdev_lock, flags);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block wl_netdev_nb = {
+	.notifier_call = wl_netdev_event,
+};
+
+int wl_shadow_netdev_notifier_init(void)
+{
+	return register_netdevice_notifier(&wl_netdev_nb);
+}
+
+void wl_shadow_netdev_notifier_exit(void)
+{
+	unregister_netdevice_notifier(&wl_netdev_nb);
+}
+#endif /* WL_SHADOW_DHD */
 
 void wl_shadow_netdev_exit(void)
 {

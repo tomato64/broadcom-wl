@@ -45,6 +45,7 @@
 
 #include "shadow/offsets-2.6.36.h"
 #include "wl_shadow.h"
+#include "wl_blob_ctx.h"
 
 /* The 2.6.36 callback signature: takes the cookie, not the timer. */
 typedef void (*wl236_timer_fn)(unsigned long);
@@ -111,6 +112,7 @@ static void wl_timer_trampoline(struct timer_list *t)
 	struct wl_timer_map *m = container_of(t, struct wl_timer_map, real);
 	wl236_timer_fn fn;
 	unsigned long data, flags;
+	WL_BLOB_DECL
 
 	spin_lock_irqsave(&wl_timer_lock, flags);
 	/* Clear pending BEFORE the callback: wl handlers routinely re-arm
@@ -120,9 +122,11 @@ static void wl_timer_trampoline(struct timer_list *t)
 	data = blob_data(m->blob);
 	spin_unlock_irqrestore(&wl_timer_lock, flags);
 
-	if (fn)
+	if (fn) {
+		WL_BLOB_ENTER();
 		fn(data);
-	else
+		WL_BLOB_EXIT();
+	} else
 		pr_warn_once("wl: timer %p expired with a NULL callback\n", m->blob);
 }
 
@@ -227,6 +231,60 @@ int wl_shim_del_timer(void *blob_timer)
 		return 0;
 
 	timer_delete(&m->real);
+	return was_pending;
+}
+
+/*
+ * 2.6.36: int mod_timer(struct timer_list *, unsigned long expires) - arm or
+ * re-arm, returning whether it was pending. wl.ko never imports it; dhd.o
+ * does, for its watchdog.
+ */
+int wl_shim_mod_timer(void *blob_timer, unsigned long expires)
+{
+	struct wl_timer_map *m;
+	unsigned long flags;
+	int was_pending = 0;
+
+	spin_lock_irqsave(&wl_timer_lock, flags);
+	m = map_find(blob_timer);
+	if (m) {
+		was_pending = (*blob_entry_next(blob_timer) != NULL);
+		/* The inline setup_timer() paths read ->expires back. */
+		*(unsigned long *)((u8 *)blob_timer + WL236_TIMER_LIST_EXPIRES) = expires;
+		blob_set_pending(m, true);
+	}
+	spin_unlock_irqrestore(&wl_timer_lock, flags);
+
+	if (!m) {
+		pr_warn_once("wl: mod_timer on unmapped timer %p (missed init?)\n",
+			     blob_timer);
+		return 0;
+	}
+	mod_timer(&m->real, expires);
+	return was_pending;
+}
+
+/* 2.6.36: int del_timer_sync(struct timer_list *) - may sleep-wait for a
+ * running handler, so only from contexts that allow it, as in 2.6.36. */
+int wl_shim_del_timer_sync(void *blob_timer)
+{
+	struct wl_timer_map *m;
+	unsigned long flags;
+	int was_pending = 0;
+
+	spin_lock_irqsave(&wl_timer_lock, flags);
+	m = map_find(blob_timer);
+	if (m)
+		was_pending = (*blob_entry_next(blob_timer) != NULL);
+	spin_unlock_irqrestore(&wl_timer_lock, flags);
+
+	if (!m)
+		return 0;
+
+	timer_delete_sync(&m->real);
+	spin_lock_irqsave(&wl_timer_lock, flags);
+	blob_set_pending(m, false);
+	spin_unlock_irqrestore(&wl_timer_lock, flags);
 	return was_pending;
 }
 

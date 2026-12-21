@@ -13,6 +13,11 @@ mac80211/netifd/hostapd; this one cannot, because these radios have no
 open-source driver. `b43`'s AC-PHY support is `depends on BROKEN` and
 `brcmfmac` only handles fullmac parts.
 
+**Netgear R8000 / R7900:** their three BCM43602 radios run Broadcom's
+full-dongle firmware and need DHD, not wl. `dhd/` builds `dhd.ko` from
+FreshTomato's prebuilt `dhd.o` on the same shadow layer; see
+[`dhd/README.md`](dhd/README.md).
+
 ## What it builds
 
 | binary | what it is |

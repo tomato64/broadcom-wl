@@ -2111,8 +2111,16 @@ event_init(eapd_wksp_t *nwksp)
 		/*
 		  * NOTE: Because wl0.1 wl0.2 have same event queue as wl0, we can not
 		  * have separate event bitvec just like bsscfg.
+		  *
+		  * Tomato64: always start from the driver's current mask, not
+		  * only for a unit's second interface. dhd.ko (R8000) needs
+		  * events of its own - WLC_E_LINK is what opens a station's
+		  * flow rings, the (re)assoc/disassoc indications keep its
+		  * station list - and starting from zero dropped them: in a
+		  * mode without nas (open wet/sta) nothing a station sent ever
+		  * left the radio. wl.ko only gets a union of masks.
 		  */
-		if (wlunit[unit] != -1) {
+		{
 			/* get current bitvec value */
 			ret = wl_iovar_get(os_name, "event_msgs", bitvec, sizeof(bitvec));
 			if (ret) {

@@ -27,8 +27,11 @@
 #define WL_NETDEV_SHADOW_MAGIC 0x57314E44u	/* "W1ND" */
 
 /* The blob called alloc_netdev_mq() with sizeof_priv = 4: the private area is
- * a single pointer back to its own wl interface struct. */
+ * a single pointer back to its own wl interface struct. dhd.o asks for 12
+ * (dhd, ifp, ifidx), so its build overrides this. */
+#ifndef WL236_NETDEV_PRIV_SIZE
 #define WL236_NETDEV_PRIV_SIZE	4
+#endif
 
 struct wl_netdev_shadow {
 	/* Must be first: the blob only ever holds a pointer to this, and
@@ -53,6 +56,12 @@ struct wl_netdev_shadow {
 	struct net_device_stats	stats;		/* ndo_get_stats return buffer */
 	struct list_head	link;
 	u32			magic;
+#ifdef WL_SHADOW_DHD
+	/* The blob set 2.6.36's dev->destructor and relies on it: it never
+	 * calls free_netdev() after unregister_netdev(). See
+	 * wl_shim_register_netdev(). */
+	bool			auto_free;
+#endif
 };
 
 static_assert(offsetof(struct wl_netdev_shadow, s236) == 0,
@@ -123,6 +132,26 @@ static_assert(sizeof(struct net_device_stats) == WL236_NET_DEVICE_STATS_SIZEOF,
 #define wl236_nd_priv(sh)	WL236_ND(sh, WL236_NET_DEVICE_SIZEOF,		void *)
 #define wl236_nd_state(sh)	WL236_ND(sh, WL236_NET_DEVICE_STATE,		unsigned long)
 
+#ifdef WL_SHADOW_DHD
+/*
+ * dhd.o reads ->reg_state (2.6.36: `enum {...} reg_state:16`, so not
+ * measurable with offsetof) to decide between free_netdev() and
+ * unregister_netdev() when it tears an interface down:
+ *
+ *   7154:  mov   r2, #636
+ *   715c:  ldrh  r2, [r0, r2]     ; dev->reg_state
+ *   7160:  cmp   r2, #0           ; NETREG_UNINITIALIZED?
+ *
+ * The enum values are unchanged since 2.6.36: UNINITIALIZED 0, REGISTERED 1,
+ * UNREGISTERING 2, UNREGISTERED 3. 636 sits between ->ax25_ptr and the
+ * probed ->destructor (640), as the 2.6.36 header orders them.
+ */
+#define WL236_NET_DEVICE_REG_STATE	636
+#define wl236_nd_reg_state(sh)	WL236_ND(sh, WL236_NET_DEVICE_REG_STATE, u16)
+#define wl236_nd_destructor(sh)	WL236_ND(sh, WL236_NET_DEVICE_DESTRUCTOR, void *)
+#define wl236_nd_hard_header_len(sh) WL236_ND(sh, WL236_NET_DEVICE_HARD_HEADER_LEN, u16)
+#endif
+
 #define wl236_txq_state(q)	WL236_ND(q, WL236_NETDEV_QUEUE_STATE,		unsigned long)
 #define wl236_txq_qdisc(q)	WL236_ND(q, WL236_NETDEV_QUEUE_QDISC,		void *)
 #define wl236_txq_dev(q)	WL236_ND(q, WL236_NETDEV_QUEUE_DEV,		void *)
@@ -135,7 +164,7 @@ static_assert(sizeof(struct net_device_stats) == WL236_NET_DEVICE_STATS_SIZEOF,
  * ->_tx[0].state, which is why those shims - which we already own - are the
  * interception point, with no new machinery needed.
  *
- * op: 0 = set, 1 = test_and_set, 2 = test_and_clear.
+ * op: 0 = set, 1 = test_and_set, 2 = test_and_clear, 3 = clear.
  * Returns 1 if the address belonged to a shadow queue and was handled, with
  * the previous bit value in *old; 0 to fall through to the plain bit op.
  */
@@ -151,5 +180,10 @@ void *wl_netdev_blob_of(struct net_device *real);
 struct net_device *wl_netdev_real_of(void *blob_dev);
 
 void wl_shadow_netdev_exit(void);
+
+#ifdef WL_SHADOW_DHD
+int  wl_shadow_netdev_notifier_init(void);
+void wl_shadow_netdev_notifier_exit(void);
+#endif
 
 #endif /* WL_SHADOW_NETDEV_H */

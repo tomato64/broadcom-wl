@@ -19,6 +19,8 @@
 void wl_shim_init_timer_key(void *blob_timer, const char *name, void *key);
 void wl_shim_add_timer(void *blob_timer);
 int  wl_shim_del_timer(void *blob_timer);
+int  wl_shim_mod_timer(void *blob_timer, unsigned long expires);
+int  wl_shim_del_timer_sync(void *blob_timer);
 
 void wl_shadow_timer_exit(void);
 
@@ -34,6 +36,10 @@ int   wl_shim_register_netdev(void *blob_dev);
 int   wl_shim_unregister_netdev(void *blob_dev);
 void  wl_shim_free_netdev(void *blob_dev);
 void  wl_shim___netif_schedule(void *fake_qdisc);
+#ifdef WL_SHADOW_DHD
+int   wl_shim_register_netdevice(void *blob_dev);
+void  wl_shim_unregister_netdevice_queue(void *blob_dev, struct list_head *head);
+#endif
 
 void wl_shadow_netdev_exit(void);
 void wl_shadow_nvram_exit(void);

@@ -19,6 +19,7 @@
 /modules.order
 /.tmp_versions/
 /userspace/wlconf/wlconf
+/userspace/wlconf7/wlconf7
 /userspace/wldiag/wldiag
 /userspace/eapd/eapd
 /userspace/nas/nas
@@ -29,3 +30,10 @@
 # FreshTomato's prebuilt `wl` tool (they ship no source for it).
 !/vendor/wl/linux/wl_apsta.o
 !/vendor/wl/arm-uclibc/wl
+
+# dhd.ko build products (dhd/Makefile)
+dhd/dhd_blob.o_shipped
+dhd/common/
+!/dhd/vendor/dhd/dhd.o
+/dhd/Module.symvers
+/dhd/modules.order

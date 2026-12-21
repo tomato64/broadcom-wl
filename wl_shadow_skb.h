@@ -164,6 +164,13 @@ static_assert(WL236_SK_BUFF_FLAGS1 + 2 == WL236_SK_BUFF_PROTOCOL,
 #define wl236_end(sh)		WL236_FIELD(sh, WL236_SK_BUFF_END,	unsigned char *)
 #define wl236_dev(sh)		WL236_FIELD(sh, WL236_SK_BUFF_DEV,	void *)
 #define wl236_sk(sh)		WL236_FIELD(sh, WL236_SK_BUFF_SK,	void *)
+#ifdef WL236_SK_BUFF_MAC_HEADER
+/* Probed for dhd.o only (wl.o never reads them). 2.6.36 on 32-bit ARM
+ * keeps these as pointers; 6.12 as u16 offsets from ->head. */
+#define wl236_mac_header(sh)	WL236_FIELD(sh, WL236_SK_BUFF_MAC_HEADER,	unsigned char *)
+#define wl236_network_header(sh) WL236_FIELD(sh, WL236_SK_BUFF_NETWORK_HEADER,	unsigned char *)
+#define wl236_transport_header(sh) WL236_FIELD(sh, WL236_SK_BUFF_TRANSPORT_HEADER, unsigned char *)
+#endif
 #define wl236_flags1(sh)	WL236_FIELD(sh, WL236_SK_BUFF_FLAGS1,	u8)
 
 /* ---- the shadow API ------------------------------------------------- */
