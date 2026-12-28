@@ -23,6 +23,7 @@
 /userspace/wldiag/wldiag
 /userspace/eapd/eapd
 /userspace/nas/nas
+/userspace/bsd/bsd
 /userspace/uclibc-compat/uclibc.so
 /userspace/uclibc-compat/wl
 

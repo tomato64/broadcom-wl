@@ -18,7 +18,7 @@
 
 OBJCOPY ?= objcopy
 
-USERSPACE := libbcmcrypto wlconf wlconf7 wldiag eapd nas uclibc-compat
+USERSPACE := libbcmcrypto wlconf wlconf7 wldiag eapd nas bsd uclibc-compat
 
 .PHONY: all userspace dhd clean $(USERSPACE)
 

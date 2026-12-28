@@ -26,6 +26,7 @@ FreshTomato's prebuilt `dhd.o` on the same shadow layer; see
 | `wlconf` | Broadcom's radio configurator, driven by `wl<N>_*` NVRAM through the driver's private ioctls. `up` and `start` are two different actions and both are needed |
 | `eapd` | EAP dispatcher. Owns the raw socket on `ETHER_TYPE_BRCM` (0x886c) and relays to `nas` over UDP on loopback |
 | `nas` | WPA authenticator. The 4-way handshake ends in `WLC_SET_KEY`, the driver's own ioctl |
+| `bsd` | Band steering daemon: moves clients between the 2.4 and 5 GHz radio. Two-radio `wl.ko` boards only, and only runs with `smart_connect_x=1` |
 | `wldiag` | Written for this port: asks the driver what it thinks its state is |
 | `wl` | FreshTomato's command-line tool, shipped **as their prebuilt uClibc binary** — they have no source for it. `rc` shells out to it for `antdiv`, `txant`, `txpwr1`, `interference`, `ldpc_cap`, `vhtmode` and `vht_features` |
 | `uclibc.so` | Not a libc: the small shim that lets that binary run against musl — `__uClibc_main`, and a `__ctype_b_loc` whose class bits are uClibc's |

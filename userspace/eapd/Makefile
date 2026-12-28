@@ -37,8 +37,7 @@ CFLAGS_ALL += -DBCMDBG
 # tomato_config.h, and shutils.h pulls that in via shared.h before
 # wlif_utils.h. Keep that include order.
 
-# BCM_MEVENT / BCM_BSD are off, matching a build with neither
-# CONFIG_BCM_MEVENT nor TCONFIG_BCMBSD set.
+# BCM_MEVENT is off, matching a build without CONFIG_BCM_MEVENT.
 OBJS := src/eapd.o src/eapd_linux.o src/nas_eap.o src/wps_eap.o src/ses_eap.o
 
 # BCM_DCS is on, as in FreshTomato, whose linux/Makefile comments out the
@@ -47,6 +46,12 @@ OBJS := src/eapd.o src/eapd_linux.o src/nas_eap.o src/wps_eap.o src/ses_eap.o
 # sends go nowhere, exactly as they do upstream.
 OBJS += src/dcs_eap.o
 CFLAGS_ALL += -DBCM_DCS
+
+# BCM_BSD relays association and probe events to the band steering daemon
+# (../bsd). bsd_app_enabled() turns it on only when smart_connect_x is set, so
+# without band steering eapd asks the driver for no extra events.
+OBJS += src/bsd_eap.o
+CFLAGS_ALL += -DBCM_BSD
 
 # Ours, not Broadcom's: turns a bare "Segmentation fault" into a pc and a fault
 # address. The target has no gdb, strace or core dumps.
