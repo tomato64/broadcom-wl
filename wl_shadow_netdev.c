@@ -18,6 +18,9 @@
 #include <linux/spinlock.h>
 #include <linux/errno.h>
 #include <linux/rtnetlink.h>
+#include <linux/build_bug.h>
+#include <linux/preempt.h>
+#include <linux/thread_info.h>
 #ifdef WL_SHADOW_DHD
 #include "dhd_wet.h"
 #endif
@@ -312,18 +315,64 @@ static int wl_tramp_set_mac_address(struct net_device *real, void *addr)
 	return ret;
 }
 
+/*
+ * wl_ioctl() open-codes 2.6.36's current_thread_info() as `sp & ~8191` and
+ * loads +4 (preempt_count, for in_interrupt()) and +8 (addr_limit). 6.12 keeps
+ * thread_info in task_struct, so those are unused words of the task's stack,
+ * normally 0 - and addr_limit 0 is KERNEL_DS, "the buffer is a kernel one". It
+ * then skips its bounce buffer and lets wlc_ioctl() write through the user
+ * pointer under spin_lock_bh(). That works only while the page happens to be
+ * mapped: bsd passes a field of a fresh calloc(), the fault cannot be handled
+ * in atomic context, and the router goes down with the lock held (R6400,
+ * 2026-12-28). So put the two words there for the duration of the call.
+ *
+ * dhd.ko gets the same, and more, from WL_BLOB_ENTER().
+ */
+struct wl_ioctl_ti {
+	unsigned long	*base;
+	unsigned long	saved[2];
+};
+
+#ifndef WL_SHADOW_FAKE_TI
+static_assert(THREAD_SIZE == 8192, "wl_ioctl() masks sp with 8191");
+
+static void wl_ioctl_ti_enter(struct wl_ioctl_ti *ti)
+{
+	unsigned long *base = (unsigned long *)
+		(current_stack_pointer & ~(THREAD_SIZE - 1));
+
+	ti->base = base;
+	ti->saved[0] = base[1];
+	ti->saved[1] = base[2];
+	base[1] = preempt_count();
+	base[2] = TASK_SIZE;		/* 2.6.36 USER_DS */
+}
+
+static void wl_ioctl_ti_exit(struct wl_ioctl_ti *ti)
+{
+	ti->base[1] = ti->saved[0];
+	ti->base[2] = ti->saved[1];
+}
+#else
+static inline void wl_ioctl_ti_enter(struct wl_ioctl_ti *ti) { }
+static inline void wl_ioctl_ti_exit(struct wl_ioctl_ti *ti) { }
+#endif /* WL_SHADOW_FAKE_TI */
+
 static int wl_tramp_do_ioctl(struct net_device *real, struct ifreq *ifr, int cmd)
 {
 	struct wl_netdev_shadow *sh = shadow_of(real);
 	int (*fn)(void *, struct ifreq *, int) =
 		blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_DO_IOCTL);
+	struct wl_ioctl_ti ti;
 	int ret;
 	WL_BLOB_DECL
 
 	if (!fn)
 		return -EOPNOTSUPP;
 	WL_BLOB_ENTER();
+	wl_ioctl_ti_enter(&ti);
 	ret = fn(sh->s236, ifr, cmd);
+	wl_ioctl_ti_exit(&ti);
 	WL_BLOB_EXIT();
 	return ret;
 }
@@ -340,6 +389,7 @@ static int wl_tramp_siocdevprivate(struct net_device *real, struct ifreq *ifr,
 	struct wl_netdev_shadow *sh = shadow_of(real);
 	int (*fn)(void *, struct ifreq *, int) =
 		blob_ndo(sh->blob_ops, WL236_NET_DEVICE_OPS_NDO_DO_IOCTL);
+	struct wl_ioctl_ti ti;
 	int ret;
 	WL_BLOB_DECL
 
@@ -347,7 +397,9 @@ static int wl_tramp_siocdevprivate(struct net_device *real, struct ifreq *ifr,
 		return -EOPNOTSUPP;
 	ifr->ifr_data = data;
 	WL_BLOB_ENTER();
+	wl_ioctl_ti_enter(&ti);
 	ret = fn(sh->s236, ifr, cmd);
+	wl_ioctl_ti_exit(&ti);
 	WL_BLOB_EXIT();
 #ifdef WL_SHADOW_DHD
 	if (!ret)
