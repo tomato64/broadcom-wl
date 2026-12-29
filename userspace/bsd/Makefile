@@ -9,12 +9,13 @@
 # (R7000, R6400); rc never starts it on the dhd.ko ones (R8000, R7900), whose
 # ioctl structs and three-radio policy FreshTomato builds separately.
 #
-# Three source changes. Casts in four log messages: time_t is 64-bit on musl, and
+# Four source changes. Casts in four log messages: time_t is 64-bit on musl, and
 # passing it for %lu shifts every argument after it, so a later %s dereferences
 # garbage and debug output (bsd_msglevel) would crash the daemon. The
 # built-in fallback policy names wl0/wl1, as rc's defaults do. And bsd_5g_only
 # is defined once, in bsd_main.c: a definition in bsd.h does not link with
-# GCC 10 and later (-fno-common).
+# GCC 10 and later (-fno-common). And the main loop times its own poll interval:
+# musl's select() does not write the remaining time back, so it never polled.
 
 include ../common.mk
 

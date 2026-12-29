@@ -13,6 +13,8 @@
  */
 #include "bsd.h"
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 #ifdef AMASDB
 #include <sys/ipc.h>
 #include <sys/shm.h>
@@ -485,7 +487,8 @@ static void bsd_sta_hdlr(int sig)
 int main(int argc, char *argv[])
 {
 	int err = BSD_OK;
-	struct timeval tv;
+	struct timeval tv, left, spent;
+	struct timespec t0, t1;
 	char *val;
 	int role;
 	int c;
@@ -657,7 +660,25 @@ int main(int argc, char *argv[])
 			if (strcmp(val, ""))
 				bsd_msglevel = strtoul(val, NULL, 0);
 		}
+
+		/* tv is what is left of the poll interval. This used to rely on
+		 * Linux's select() storing that back; musl's does not, so tv never
+		 * reached 0 and the watchdog above never ran.
+		 */
+		left = tv;
+		clock_gettime(CLOCK_MONOTONIC, &t0);
 		bsd_proc_socket(bsd_info, &tv);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		spent.tv_sec = t1.tv_sec - t0.tv_sec;
+		spent.tv_usec = (t1.tv_nsec - t0.tv_nsec) / 1000;
+		if (spent.tv_usec < 0) {
+			spent.tv_sec--;
+			spent.tv_usec += 1000000;
+		}
+		if (timercmp(&left, &spent, >))
+			timersub(&left, &spent, &tv);
+		else
+			timerclear(&tv);
 	}
 
 done:
